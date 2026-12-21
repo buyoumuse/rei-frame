@@ -188,7 +188,8 @@ static void pollImages() {
     String path = "/img/" + file;
     keep.push_back(path);
     if (!LittleFS.exists(path)) {
-      String imgUrl = img["url"] | (String(OSS_BASE_URL) + "/images/" + file);
+      String defaultUrl = String(OSS_BASE_URL) + "/images/" + file;
+      String imgUrl = img["url"] | defaultUrl.c_str();
       Serial.printf("download %s\n", file.c_str());
       downloadToFS(imgUrl, path, sha);
     }

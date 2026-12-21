@@ -6,10 +6,15 @@ import json
 import os
 import sys
 
-import oss2
-
-
 def main() -> int:
+    required = ["OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET",
+                "OSS_BUCKET", "OSS_ENDPOINT", "OSS_BASE_URL", "FW_VERSION"]
+    missing = [k for k in required if not os.environ.get(k)]
+    if missing:
+        print("OSS not configured, skipping publish. Missing:", ", ".join(missing))
+        return 0
+    import oss2
+
     path = sys.argv[1]
     data = open(path, "rb").read()
     version = os.environ["FW_VERSION"]

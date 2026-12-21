@@ -37,8 +37,14 @@ jobs:
 
       - name: Build
         env:
-          PLATFORMIO_BUILD_FLAGS: -DFW_VERSION=\"${{ steps.ver.outputs.version }}\" -DOSS_BASE_URL=\"${{ vars.OSS_BASE_URL }}\"
-        run: pio run -e esp32-s3-supermini
+          FW_VERSION: ${{ steps.ver.outputs.version }}
+          OSS_BASE_URL: ${{ vars.OSS_BASE_URL }}
+        run: |
+          FLAGS="-DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1 -DBOARD_HAS_PSRAM -DFW_VERSION=\\\"$FW_VERSION\\\""
+          if [ -n "$OSS_BASE_URL" ]; then
+            FLAGS="$FLAGS -DOSS_BASE_URL=\\\"$OSS_BASE_URL\\\""
+          fi
+          PLATFORMIO_BUILD_FLAGS="$FLAGS" pio run -e esp32-s3-supermini
 
       - name: Merge flash image (first-time USB flashing)
         run: |

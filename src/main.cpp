@@ -15,6 +15,7 @@
 #include <LovyanGFX.hpp>
 #include <mbedtls/md.h>
 #include <psa/crypto.h>
+#include <esp_ota_ops.h>
 #include <mbedtls/base64.h>
 #include <time.h>
 #include <vector>
@@ -86,6 +87,61 @@ static void statusScreen(const String& line1, const String& line2 = "") {
     tft.setTextSize(1);
     tft.setCursor(12, 128);
     tft.println(line2);
+  }
+}
+
+// ---------- 首启健康检查与回滚（P2）----------
+// 阻止 Arduino 核心开机自动确认新固件，确认权交给健康检查：
+// 屏幕初始化 + LittleFS 挂载 + WiFi 连上，5 分钟内达成才确认；
+// 否则回滚旧版。崩溃/看门狗/首启断电由 bootloader 自动回滚
+// （预置 bootloader 已启用 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE）。
+extern "C" bool verifyRollbackLater() { return true; }
+
+static bool g_pending_verify = false;
+static bool g_fs_ok = false;
+static uint32_t g_boot_ms = 0;
+#define HEALTH_DEADLINE_MS (5UL * 60UL * 1000UL)
+
+static int otaPrefsGet(const char* key) {
+  prefs.begin("ota", true);
+  int v = prefs.getInt(key, 0);
+  prefs.end();
+  return v;
+}
+static void otaPrefsSet(const char* key, int v) {
+  prefs.begin("ota", false);
+  prefs.putInt(key, v);
+  prefs.end();
+}
+
+static void healthCheckInit() {
+  g_boot_ms = millis();
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  esp_ota_img_states_t state;
+  if (running && esp_ota_get_state_partition(running, &state) == ESP_OK &&
+      state == ESP_OTA_IMG_PENDING_VERIFY) {
+    g_pending_verify = true;
+    Serial.printf("OTA: pending verify, seq=%d, deadline 5min\n", FW_SEQ);
+  }
+}
+
+static void healthConfirm(const char* why) {
+  if (!g_pending_verify) return;
+  g_pending_verify = false;
+  otaPrefsSet("last_good", FW_SEQ);
+  esp_ota_mark_app_valid_cancel_rollback();
+  Serial.printf("OTA: confirmed valid (%s), seq=%d\n", why, FW_SEQ);
+}
+
+// loop 里调用：达成条件确认，超时回滚。
+static void healthCheckTick() {
+  if (!g_pending_verify) return;
+  if (g_fs_ok && g_wifi_ok) { healthConfirm("fs+wifi ok"); return; }
+  if (millis() - g_boot_ms > HEALTH_DEADLINE_MS) {
+    Serial.println("OTA: health check timeout, rollback");
+    statusScreen("Rollback", "health check failed");
+    delay(500);
+    esp_ota_mark_app_invalid_rollback_and_reboot();
   }
 }
 
@@ -297,6 +353,11 @@ static void pollFirmware() {
 
   // 只升不降：seq 必须大于当前固件内嵌序号，防重放与版本横跳
   if (seq <= FW_SEQ) return;
+  // 回滚过的坏版本不重试，等更高 seq 的修复版
+  if (seq <= otaPrefsGet("attempted")) {
+    Serial.printf("OTA: seq %d already attempted/rolled back, skip\n", seq);
+    return;
+  }
   if (board != BOARD_ID || !fwUrl.length() || sha.length() != 64 ||
       size <= 0 || size > 0x180000) {
     Serial.println("OTA: manifest fields invalid");
@@ -361,6 +422,7 @@ static void pollFirmware() {
   }
   // end(false)：没写满不许强行完成。end(true) 的 true 是 evenIfRemaining。
   if (Update.end(false) && Update.isFinished()) {
+    otaPrefsSet("attempted", seq);
     Serial.println("OTA ok, reboot");
     statusScreen("Updated", ver);
     delay(500);
@@ -417,14 +479,22 @@ void setup() {
   tft.setBrightness(200);
   statusScreen("Rei Frame", FW_VERSION);
 
-  if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed");
+  g_fs_ok = LittleFS.begin(true);
+  if (!g_fs_ok) Serial.println("LittleFS mount failed");
+  healthCheckInit();
   refreshImageListFromFS();
 
   g_wifi_ok = connectWiFi();
   if (!g_wifi_ok) {
-    if (g_images.empty()) provisioning();  // 没缓存又没网，只能先配网
+    if (g_images.empty()) {
+      // 没缓存又没网，只能先配网；能走到配网说明屏幕/FS/AP 正常，
+      // 无凭据不是固件的错，确认新固件避免回滚死循环
+      if (g_fs_ok) healthConfirm("provisioning reachable");
+      provisioning();
+    }
     // 有缓存则离线轮播，后台每 10 分钟重试联网（loop 里处理）
   } else {
+    if (g_fs_ok) healthConfirm("fs+wifi ok");
     pollImages();
     pollFirmware();
     g_last_img_poll = g_last_fw_poll = millis();
@@ -435,10 +505,16 @@ void setup() {
 void loop() {
   uint32_t now = millis();
 
-  if (!g_wifi_ok && now % 600000UL < 50) {
+  static uint32_t last_wifi_retry = 0;
+  if (!g_wifi_ok && now - last_wifi_retry > 60000UL) {
+    last_wifi_retry = now;
     g_wifi_ok = connectWiFi();
-    if (g_wifi_ok) { pollImages(); pollFirmware(); g_last_img_poll = g_last_fw_poll = now; }
+    if (g_wifi_ok) {
+      if (g_fs_ok) healthConfirm("fs+wifi ok");
+      pollImages(); pollFirmware(); g_last_img_poll = g_last_fw_poll = now;
+    }
   }
+  healthCheckTick();
   if (g_wifi_ok && now - g_last_img_poll > IMAGE_POLL_MS) {
     g_last_img_poll = now;
     pollImages();

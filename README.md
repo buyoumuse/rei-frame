@@ -55,7 +55,8 @@ esptool --chip esp32s3 write-flash 0x0 rei-frame-merged.bin
  "size":900000,"sha256":"...","key_id":1,"sig":"<base64 raw r||s>"}
 ```
 
-图片 `content` 分支 `images/manifest.json`：
+图片 `content` 分支 `images/manifest.json`（`tools/publish_images.py img.jpg ...` 发布，
+孤儿分支单提交强推）：
 
 ```json
 {"images":[{"file":"20261229-120000.jpg","sha256":"...","size":26000}]}
@@ -63,3 +64,9 @@ esptool --chip esp32s3 write-flash 0x0 rei-frame-merged.bin
 
 设备每小时查图片清单；下载校验 SHA256，OTA 双分区（app0/app1 各 1.5MB），
 LittleFS 缓存约 960KB。TLS 用内置根证书包校验，联网拉取前先 NTP 校时。
+
+## 健康检查与回滚
+
+新固件首启处于待验证状态：5 分钟内屏幕、LittleFS、WiFi 全部正常才确认；
+超时自动回滚旧版，崩溃/断电由 bootloader 回滚。回滚过的序号记在 NVS，
+不再重试，等更高序号的修复版自动发布。

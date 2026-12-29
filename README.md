@@ -23,10 +23,11 @@ MISO 不接。按屏幕模块丝印对信号名，不要按排针位置猜。
 
 ## 编译与发布
 
-- push 到 main 只触发 `build.yml` 编译（不发布、不带密钥），产物在 Actions artifact。
-- 发布：手动运行 `release.yml`，经 `release` Environment 审批后，
-  用 Environment Secret `SIGNING_KEY_PEM`（ECDSA P-256 私钥）签名清单，
+- push 到 main 自动触发 `release.yml`：编译、签名、发布全自动，无需人工审批。
+  用 `release` Environment Secret `SIGNING_KEY_PEM`（ECDSA P-256 私钥）签名清单，
   创建 Release `fw-<seq>`，资产含 `firmware.bin`、`rei-frame-merged.bin`、`stable.json`。
+  只改文档（.md）不触发发布。
+- `build.yml` 只在 PR 与手动触发时做编译检查，不带密钥、不发布。
 - 设备每 6 小时拉 `releases/latest/download/stable.json`，验签通过且
   `seq` 大于当前固件内嵌序号才升级；prerelease 不进 latest，设备不自动升。
 - 人工回滚：发一个更高 seq 的 Release，资产放旧固件二进制重新签名。

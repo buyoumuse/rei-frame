@@ -1,10 +1,14 @@
 name: Release firmware
 
-# 手动触发 + release Environment 审批后才运行。
-# 签名私钥只存在于该 Environment 的 SIGNING_KEY_PEM Secret。
+# push 到 main 自动编译、签名、发布，无需人工审批（2026-12-29 用户要求减少人为干预）。
+# 签名私钥只存在于 release Environment 的 SIGNING_KEY_PEM Secret，该环境无审批门。
 # 产物：GitHub Release（tag fw-<seq>），资产 firmware.bin / merged / stable.json。
 # 设备轮询 releases/latest/download/stable.json，验签后升级。
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
   workflow_dispatch:
     inputs:
       prerelease:
@@ -64,7 +68,7 @@ jobs:
           VERSION: ${{ steps.seq.outputs.version }}
         run: |
           FLAGS=""
-          if [ "${{ inputs.prerelease }}" = "true" ]; then FLAGS="--prerelease"; fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.prerelease }}" = "true" ]; then FLAGS="--prerelease"; fi
           gh release create "fw-$SEQ" \
             .pio/build/esp32-s3-supermini/firmware.bin \
             .pio/build/esp32-s3-supermini/rei-frame-merged.bin \

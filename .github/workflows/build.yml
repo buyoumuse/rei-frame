@@ -1,10 +1,9 @@
 name: Build firmware
 
-# 只编译、不发布、不带密钥。发布走 release.yml 手动审批，
-# 误推实验代码到不了设备。
+# 只编译、不发布、不带密钥。push 到 main 由 release.yml 自动编译发布，
+# 本 workflow 只在 PR 与手动触发时做编译检查，避免重复编译。
 on:
-  push:
-    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:

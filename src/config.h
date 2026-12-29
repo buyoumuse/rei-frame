@@ -1,15 +1,24 @@
 #pragma once
 
-// ===== 改这里：你的 OSS 公共读地址 =====
-// 形如 https://your-bucket.oss-cn-hangzhou.aliyuncs.com/rei-frame
-// 末尾不要带斜杠。清单固定为 $OSS_BASE_URL/images/manifest.json
-// 固件清单固定为 $OSS_BASE_URL/firmware/firmware.json
-#ifndef OSS_BASE_URL
-#define OSS_BASE_URL "https://YOUR-BUCKET.oss-cn-hangzhou.aliyuncs.com/rei-frame"
-#endif
+// ===== 纯 GitHub 链路（2026-12-29 拍板）=====
+// 固件清单：最新 Release 的 stable.json（签名清单，见 tools/sign_manifest.py）
+// 图片清单：content 分支 raw 地址（P3 建分支后生效，之前设备用本地缓存）
+#define FW_MANIFEST_URL \
+  "https://github.com/buyoumuse/rei-frame/releases/latest/download/stable.json"
+#define IMAGE_MANIFEST_URL \
+  "https://raw.githubusercontent.com/buyoumuse/rei-frame/content/images/manifest.json"
+#define IMAGE_BASE_URL \
+  "https://raw.githubusercontent.com/buyoumuse/rei-frame/content/images/"
+
+// 清单里的 board 字段必须与此一致，防止刷错设备固件
+#define BOARD_ID "esp32s3-supermini-st7789"
 
 #ifndef FW_VERSION
-#define FW_VERSION "0.1.0-dev"
+#define FW_VERSION "0.2.0-dev"
+#endif
+// 单调递增发布序号，release 构建时由 CI 注入；设备只接受更大的 seq
+#ifndef FW_SEQ
+#define FW_SEQ 0
 #endif
 
 // 轮询间隔（毫秒）

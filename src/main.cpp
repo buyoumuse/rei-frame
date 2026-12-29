@@ -1,6 +1,7 @@
 // Rei Frame: ESP32-S3 SuperMini + ST7789 240x240
-// - 从阿里云 OSS 拉取图片清单，下载 JPG 到 LittleFS 缓存并轮播
-// - 从 OSS 拉取固件清单，有新版本则 OTA 升级（双分区，失败不砖）
+// 纯 GitHub 链路：Releases 存签名固件清单与固件，content 分支存图片清单与 JPG。
+// - 拉图片清单，下载 JPG 到 LittleFS 缓存并轮播
+// - 拉签名固件清单，验签通过且 seq 更新才 OTA（双分区，失败不砖）
 // - 首次使用开 AP 配网，WiFi 凭据存 NVS
 #include <Arduino.h>
 #include <WiFi.h>
@@ -13,8 +14,12 @@
 #include <ArduinoJson.h>
 #include <LovyanGFX.hpp>
 #include <mbedtls/md.h>
+#include <psa/crypto.h>
+#include <mbedtls/base64.h>
+#include <time.h>
 #include <vector>
 #include "config.h"
+#include "signing_pubkey.h"
 
 // ---------- 显示 ----------
 class LGFX : public lgfx::LGFX_Device {
@@ -100,10 +105,33 @@ static String sha256Hex(const uint8_t* data, size_t len) {
   return String(hex);
 }
 
+// TLS：用内置根证书包校验。证书校验需要正确时间，先 NTP 校时；
+// 校时失败则本轮不联网拉取（签名仍是固件的最终防线，但不降级为不校验）。
+static bool g_time_synced = false;
+static bool syncTime() {
+  if (g_time_synced) return true;
+  configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org", "time.windows.com");
+  struct tm tm;
+  for (int i = 0; i < 20; i++) {
+    if (getLocalTime(&tm, 500) && tm.tm_year > 124) {  // 2025 年之后
+      g_time_synced = true;
+      Serial.println("NTP synced");
+      return true;
+    }
+  }
+  Serial.println("NTP sync failed, skip network fetch this round");
+  return false;
+}
+
+static void secureClient(WiFiClientSecure& client) {
+  client.useBuiltinCACertBundle();  // Mozilla 根证书包，约 +70KB Flash
+}
+
 // GET 到内存（清单用）。返回空串表示失败。
 static String httpGetString(const String& url) {
+  if (!syncTime()) return "";
   WiFiClientSecure client;
-  client.setInsecure();  // v1: 靠清单内 SHA256 校验完整性；后续可换根证书校验
+  secureClient(client);
   HTTPClient http;
   http.setTimeout(15000);
   if (!http.begin(client, url)) return "";
@@ -116,8 +144,9 @@ static String httpGetString(const String& url) {
 
 // 下载文件到 LittleFS，校验 SHA256 后才落盘为正式文件。
 static bool downloadToFS(const String& url, const String& path, const String& expectSha) {
+  if (!syncTime()) return false;
   WiFiClientSecure client;
-  client.setInsecure();
+  secureClient(client);
   HTTPClient http;
   http.setTimeout(20000);
   if (!http.begin(client, url)) return false;
@@ -173,7 +202,7 @@ static void refreshImageListFromFS() {
 }
 
 static void pollImages() {
-  String url = String(OSS_BASE_URL) + "/images/manifest.json";
+  String url = IMAGE_MANIFEST_URL;
   String body = httpGetString(url);
   if (!body.length()) return;
   JsonDocument doc;
@@ -188,7 +217,7 @@ static void pollImages() {
     String path = "/img/" + file;
     keep.push_back(path);
     if (!LittleFS.exists(path)) {
-      String defaultUrl = String(OSS_BASE_URL) + "/images/" + file;
+      String defaultUrl = String(IMAGE_BASE_URL) + file;
       String imgUrl = img["url"] | defaultUrl.c_str();
       Serial.printf("download %s\n", file.c_str());
       downloadToFS(imgUrl, path, sha);
@@ -206,23 +235,80 @@ static void pollImages() {
 }
 
 // ---------- OTA ----------
+// 清单签名验证：ECDSA P-256，签名覆盖规范化字符串，
+// 与 tools/sign_manifest.py 的 canonical() 必须一致。
+static bool verifyManifestSig(int seq, const String& version, const String& board,
+                              const String& url, int size, const String& sha,
+                              int keyId, const String& sigB64) {
+  const SigningKey* key = nullptr;
+  for (auto& k : SIGNING_KEYS) if (k.key_id == keyId) key = &k;
+  if (!key) { Serial.printf("OTA: unknown key_id %d\n", keyId); return false; }
+
+  String payload = "rei-frame-v1\n" + String(seq) + "\n" + version + "\n" + board +
+                   "\n" + url + "\n" + String(size) + "\n" + sha + "\n" + String(keyId);
+
+  uint8_t sig[64];
+  size_t sigLen = 0;
+  if (mbedtls_base64_decode(sig, sizeof(sig), &sigLen,
+                            (const uint8_t*)sigB64.c_str(), sigB64.length()) != 0 ||
+      sigLen != 64) {
+    Serial.println("OTA: bad signature encoding");
+    return false;
+  }
+
+  if (psa_crypto_init() != PSA_SUCCESS) return false;
+  uint8_t point[65];
+  point[0] = 0x04;
+  memcpy(point + 1, key->x, 32);
+  memcpy(point + 33, key->y, 32);
+
+  psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attrs, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+  psa_set_key_bits(&attrs, 256);
+  psa_set_key_usage_flags(&attrs, PSA_KEY_USAGE_VERIFY_MESSAGE);
+  psa_set_key_algorithm(&attrs, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+
+  mbedtls_svc_key_id_t keyIdPsa = 0;
+  psa_status_t st = psa_import_key(&attrs, point, sizeof(point), &keyIdPsa);
+  psa_reset_key_attributes(&attrs);
+  if (st != PSA_SUCCESS) { Serial.println("OTA: pubkey import failed"); return false; }
+
+  st = psa_verify_message(keyIdPsa, PSA_ALG_ECDSA(PSA_ALG_SHA_256),
+                          (const uint8_t*)payload.c_str(), payload.length(),
+                          sig, sizeof(sig));
+  psa_destroy_key(keyIdPsa);
+  if (st != PSA_SUCCESS) Serial.println("OTA: signature verification failed");
+  return st == PSA_SUCCESS;
+}
+
 static void pollFirmware() {
-  String url = String(OSS_BASE_URL) + "/firmware/firmware.json";
-  String body = httpGetString(url);
+  String body = httpGetString(FW_MANIFEST_URL);
   if (!body.length()) return;
   JsonDocument doc;
   if (deserializeJson(doc, body)) return;
+  int seq = doc["seq"] | 0;
   String ver = doc["version"] | "";
+  String board = doc["board"] | "";
   String fwUrl = doc["url"] | "";
   String sha = doc["sha256"] | "";
   int size = doc["size"] | 0;
-  if (!ver.length() || ver == FW_VERSION || !fwUrl.length() || size <= 0) return;
+  int keyId = doc["key_id"] | 0;
+  String sig = doc["sig"] | "";
 
-  Serial.printf("OTA %s -> %s (%d bytes)\n", FW_VERSION, ver.c_str(), size);
+  // 只升不降：seq 必须大于当前固件内嵌序号，防重放与版本横跳
+  if (seq <= FW_SEQ) return;
+  if (board != BOARD_ID || !fwUrl.length() || sha.length() != 64 ||
+      size <= 0 || size > 0x180000) {
+    Serial.println("OTA: manifest fields invalid");
+    return;
+  }
+  if (!verifyManifestSig(seq, ver, board, fwUrl, size, sha, keyId, sig)) return;
+
+  Serial.printf("OTA seq %d -> %d (%s, %d bytes)\n", FW_SEQ, seq, ver.c_str(), size);
   statusScreen("Updating...", ver);
 
   WiFiClientSecure client;
-  client.setInsecure();
+  secureClient(client);
   HTTPClient http;
   http.setTimeout(20000);
   if (!http.begin(client, fwUrl)) return;
@@ -238,15 +324,27 @@ static void pollFirmware() {
 
   uint8_t buf[4096];
   int got = 0;
-  uint32_t t0 = millis();
-  while (got < size && millis() - t0 < 120000) {
+  int lastPct = -1;
+  uint32_t lastData = millis();  // 按无数据停滞判超时，国内慢链路不误杀
+  bool writeOk = true;
+  while (got < size) {
     int avail = stream->available();
-    if (avail <= 0) { delay(5); continue; }
+    if (avail <= 0) {
+      if (millis() - lastData > 30000) { writeOk = false; break; }
+      delay(5);
+      continue;
+    }
     int n = stream->readBytes(buf, min(avail, (int)sizeof(buf)));
     if (n <= 0) continue;
+    lastData = millis();
     mbedtls_md_update(&ctx, buf, n);
-    if (Update.write(buf, n) != (size_t)n) break;
+    if (Update.write(buf, n) != (size_t)n) { writeOk = false; break; }
     got += n;
+    int pct = got * 100 / size;
+    if (pct != lastPct && pct % 5 == 0) {
+      lastPct = pct;
+      statusScreen("Updating...", ver + " " + String(pct) + "%");
+    }
   }
   http.end();
   uint8_t out[32];
@@ -256,16 +354,19 @@ static void pollFirmware() {
   for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", out[i]);
   hex[64] = 0;
 
-  if (got != size || (sha.length() == 64 && !String(hex).equalsIgnoreCase(sha))) {
-    Serial.println("OTA aborted: size/hash mismatch");
+  if (!writeOk || got != size || !String(hex).equalsIgnoreCase(sha)) {
+    Serial.println("OTA aborted: download incomplete or hash mismatch");
     Update.abort();
     return;
   }
-  if (Update.end(true)) {
+  // end(false)：没写满不许强行完成。end(true) 的 true 是 evenIfRemaining。
+  if (Update.end(false) && Update.isFinished()) {
     Serial.println("OTA ok, reboot");
+    statusScreen("Updated", ver);
     delay(500);
     ESP.restart();
   } else {
+    Serial.printf("OTA end failed: %s\n", Update.errorString());
     Update.abort();
   }
 }

@@ -1,0 +1,59 @@
+name: Build firmware
+description: PlatformIO 编译 + 体积闸门 + 合并 USB 救援镜像。build 与 release 共用，保证两边产物一致。
+
+inputs:
+  version:
+    description: FW_VERSION 显示版本号
+    required: true
+  seq:
+    description: FW_SEQ 发布序号（build 用 0，release 用真实序号）
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/pip
+          ~/.platformio
+        key: pio-${{ hashFiles('platformio.ini') }}
+
+    - name: Install PlatformIO
+      shell: bash
+      run: pip install platformio==6.2.0 esptool==5.7.0
+
+    - name: Build
+      shell: bash
+      env:
+        FW_VERSION: ${{ inputs.version }}
+        FW_SEQ: ${{ inputs.seq }}
+      run: |
+        FLAGS="-DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1 -DBOARD_HAS_PSRAM"
+        FLAGS="$FLAGS -DFW_VERSION=\\\"$FW_VERSION\\\" -DFW_SEQ=$FW_SEQ"
+        PLATFORMIO_BUILD_FLAGS="$FLAGS" pio run -e esp32-s3-supermini
+
+    - name: Size gate (partition 1.5MB)
+      shell: bash
+      run: |
+        SIZE=$(stat -c%s .pio/build/esp32-s3-supermini/firmware.bin)
+        echo "firmware.bin: $SIZE bytes"
+        if [ "$SIZE" -gt 1450000 ]; then
+          echo "::error::firmware $SIZE bytes exceeds 1.45MB gate"
+          exit 1
+        fi
+        if [ "$SIZE" -gt 1350000 ]; then
+          echo "::warning::firmware $SIZE bytes exceeds 1.35MB soft limit"
+        fi
+
+    - name: Merge flash image (USB rescue)
+      shell: bash
+      run: |
+        cd .pio/build/esp32-s3-supermini
+        esptool --chip esp32s3 merge-bin -o rei-frame-merged.bin \
+          --flash-mode dio --flash-freq 80m --flash-size 4MB \
+          0x0 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin

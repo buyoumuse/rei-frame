@@ -1,0 +1,74 @@
+name: Release firmware
+
+# 手动触发 + release Environment 审批后才运行。
+# 签名私钥只存在于该 Environment 的 SIGNING_KEY_PEM Secret。
+# 产物：GitHub Release（tag fw-<seq>），资产 firmware.bin / merged / stable.json。
+# 设备轮询 releases/latest/download/stable.json，验签后升级。
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "发为 prerelease（不进 latest，设备不会自动升级）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compute next seq
+        id: seq
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LAST=$(gh release list --limit 100 --json tagName \
+            --jq '[.[].tagName | select(startswith("fw-")) | ltrimstr("fw-") | tonumber] | max // 0')
+          SEQ=$((LAST + 1))
+          echo "seq=$SEQ" >> "$GITHUB_OUTPUT"
+          echo "version=$(date -u +%Y%m%d).${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "next release seq: $SEQ"
+
+      - uses: ./.github/actions/build-firmware
+        with:
+          version: ${{ steps.seq.outputs.version }}
+          seq: ${{ steps.seq.outputs.seq }}
+
+      - name: Sign manifest
+        env:
+          SIGNING_KEY_PEM: ${{ secrets.SIGNING_KEY_PEM }}
+          SEQ: ${{ steps.seq.outputs.seq }}
+          VERSION: ${{ steps.seq.outputs.version }}
+        run: |
+          pip install cryptography==51.0.1
+          URL="https://github.com/${{ github.repository }}/releases/download/fw-$SEQ/firmware.bin"
+          python3 tools/sign_manifest.py \
+            --firmware .pio/build/esp32-s3-supermini/firmware.bin \
+            --seq "$SEQ" --version "$VERSION" --url "$URL" \
+            --out stable.json
+          cat stable.json
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEQ: ${{ steps.seq.outputs.seq }}
+          VERSION: ${{ steps.seq.outputs.version }}
+        run: |
+          FLAGS=""
+          if [ "${{ inputs.prerelease }}" = "true" ]; then FLAGS="--prerelease"; fi
+          gh release create "fw-$SEQ" \
+            .pio/build/esp32-s3-supermini/firmware.bin \
+            .pio/build/esp32-s3-supermini/rei-frame-merged.bin \
+            stable.json \
+            --title "fw-$SEQ ($VERSION)" \
+            --notes "seq=$SEQ version=$VERSION commit=$GITHUB_SHA" \
+            $FLAGS

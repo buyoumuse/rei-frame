@@ -22,8 +22,8 @@
 #endif
 
 // 轮询间隔（毫秒）
-#define IMAGE_POLL_MS    (60UL * 60UL * 1000UL)   // 图片清单：1 小时
-#define FIRMWARE_POLL_MS (6UL * 60UL * 60UL * 1000UL) // 固件清单：6 小时
+#define IMAGE_POLL_MS    (10UL * 60UL * 1000UL)   // 图片清单：10 分钟
+#define FIRMWARE_POLL_MS (30UL * 60UL * 1000UL)   // 固件清单：30 分钟
 #define SLIDE_MS         15000UL                  // 每张图显示 15 秒
 
 // ST7789 接线（SPI2 IO MUX，80MHz）

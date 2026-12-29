@@ -28,7 +28,7 @@ MISO 不接。按屏幕模块丝印对信号名，不要按排针位置猜。
   创建 Release `fw-<seq>`，资产含 `firmware.bin`、`rei-frame-merged.bin`、`stable.json`。
   只改文档（.md）不触发发布。
 - `build.yml` 只在 PR 与手动触发时做编译检查，不带密钥、不发布。
-- 设备每 6 小时拉 `releases/latest/download/stable.json`，验签通过且
+- 设备每 30 分钟拉 `releases/latest/download/stable.json`，验签通过且
   `seq` 大于当前固件内嵌序号才升级；prerelease 不进 latest，设备不自动升。
 - 人工回滚：发一个更高 seq 的 Release，资产放旧固件二进制重新签名。
 - 签名公钥在 `src/signing_pubkey.h`；私钥绝不进仓库。
@@ -62,7 +62,7 @@ esptool --chip esp32s3 write-flash 0x0 rei-frame-merged.bin
 {"images":[{"file":"20261229-120000.jpg","sha256":"...","size":26000}]}
 ```
 
-设备每小时查图片清单；下载校验 SHA256，OTA 双分区（app0/app1 各 1.5MB），
+设备每 10 分钟查图片清单；下载校验 SHA256，OTA 双分区（app0/app1 各 1.5MB），
 LittleFS 缓存约 960KB。TLS 用内置根证书包校验，联网拉取前先 NTP 校时。
 
 ## 健康检查与回滚
